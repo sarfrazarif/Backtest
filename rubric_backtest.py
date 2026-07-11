@@ -1,41 +1,65 @@
 """
 Backtest: trend-gated tranche entry system vs buy-and-hold vs plain 200-day filter.
 
-Tests ONLY the mechanical (trend/timing) half of the scoring rubric.
-The quality/F-Score half cannot be honestly backtested with free data
-(requires point-in-time fundamentals); its evidence rests on the
-published Piotroski / Novy-Marx / AQR studies.
+v3 changes:
+- Tries Yahoo Finance first, falls back to Stooq CSV if Yahoo is blocked.
+- Prints a clean plain-text results block designed to be copied and
+  pasted back to Claude for analysis.
 
 Requirements:  pip install yfinance pandas numpy
 Run:           python rubric_backtest.py
 """
 
+import io
+import urllib.request
+
 import numpy as np
 import pandas as pd
-import yfinance as yf
 
-# ---------------------------------------------------------------
-# EDIT THIS LIST: Mag 7 + typical value-newsletter names.
-# Replace/add The Long Investor's actual picks here.
-# ---------------------------------------------------------------
 TICKERS = [
-    "AAPL", "MSFT", "GOOGL", "AMZN", "NVDA", "META", "TSLA",   # Mag 7
-    "INTC", "PYPL", "BABA", "VZ", "MO",                        # value-letter style names
+    "HIMS", "ZETA", "OSCR", "UNH", "SLV",          # Long Investor picks (SLV = silver proxy)
+    "TSLA", "MSFT", "AAPL", "GOOGL", "AMZN", "NVDA", "META",   # Mag 7
+    "INTC", "PYPL",                                 # value-trap controls
 ]
+# WYFI / NBIS / ADUR omitted: 2024-25 listings, insufficient history to test.
 
 START = "2015-01-01"
-END = None            # None = today
-INITIAL_CAPITAL = 10_000.0   # per ticker, for like-for-like comparison
+INITIAL_CAPITAL = 10_000.0
 
-# Strategy parameters (mirror the rubric's tranche triggers)
-T2_DAYS_ABOVE_200 = 10        # tranche 2: closes above 200d for N consecutive days
-T1_MA50_RISING_DAYS = 5       # tranche 1: 50d MA rising for N days
-ABORT_BELOW_MA50_PCT = 0.05   # abort tranche 1 if close < MA50 by 5%
-EXIT_BELOW_MA200_DAYS = 10    # exit all if below 200d MA this many consecutive days
+T2_DAYS_ABOVE_200 = 10
+T1_MA50_RISING_DAYS = 5
+ABORT_BELOW_MA50_PCT = 0.05
+EXIT_BELOW_MA200_DAYS = 10
+
+
+def load_prices(ticker: str) -> pd.Series | None:
+    """Try Yahoo Finance, then Stooq. Return adjusted close series or None."""
+    # --- attempt 1: yfinance ---
+    try:
+        import yfinance as yf
+        px = yf.download(ticker, start=START, auto_adjust=True, progress=False)["Close"]
+        if isinstance(px, pd.DataFrame):
+            px = px.squeeze()
+        px = px.dropna()
+        if len(px) >= 300:
+            return px
+    except Exception:
+        pass
+    # --- attempt 2: stooq CSV ---
+    try:
+        url = f"https://stooq.com/q/d/l/?s={ticker.lower()}.us&i=d"
+        raw = urllib.request.urlopen(url, timeout=30).read().decode()
+        df = pd.read_csv(io.StringIO(raw), parse_dates=["Date"], index_col="Date")
+        px = df["Close"].dropna()
+        px = px[px.index >= START]
+        if len(px) >= 300:
+            return px
+    except Exception:
+        pass
+    return None
 
 
 def run_strategy(px: pd.Series) -> pd.Series:
-    """Return daily portfolio value for the tranche strategy on one ticker."""
     ma50 = px.rolling(50).mean()
     ma200 = px.rolling(200).mean()
     ma50_rising = ma50.diff(T1_MA50_RISING_DAYS) > 0
@@ -45,30 +69,23 @@ def run_strategy(px: pd.Series) -> pd.Series:
     below200 = (px < ma200).astype(int)
     consec_below = below200.groupby((below200 != below200.shift()).cumsum()).cumsum()
 
-    cash = INITIAL_CAPITAL
-    shares = 0.0
-    tranches_in = 0            # 0..3
+    cash, shares, tranches_in = INITIAL_CAPITAL, 0.0, 0
     values = []
-
     for i in range(len(px)):
         p = px.iloc[i]
         if np.isnan(ma200.iloc[i]):
             values.append(cash + shares * p)
             continue
 
-        # ---- exits first ----
         if tranches_in >= 1:
-            # abort rule: tranche-1-only position, price breaks below MA50 by 5%
             if tranches_in == 1 and p < ma50.iloc[i] * (1 - ABORT_BELOW_MA50_PCT):
                 cash += shares * p
                 shares, tranches_in = 0.0, 0
-            # full exit: sustained loss of the 200-day
             elif consec_below.iloc[i] >= EXIT_BELOW_MA200_DAYS:
                 cash += shares * p
                 shares, tranches_in = 0.0, 0
 
-        # ---- entries ----
-        third = INITIAL_CAPITAL / 3  # fixed tranche sizing for clarity
+        third = INITIAL_CAPITAL / 3
         if tranches_in == 0 and p > ma50.iloc[i] and ma50_rising.iloc[i]:
             spend = min(third, cash)
             shares += spend / p
@@ -80,18 +97,15 @@ def run_strategy(px: pd.Series) -> pd.Series:
             cash -= spend
             tranches_in = 2
         elif tranches_in == 2 and ma50.iloc[i] > ma200.iloc[i] and p > ma200.iloc[i]:
-            spend = cash  # deploy remainder
-            shares += spend / p
-            cash -= spend
+            shares += cash / p
+            cash = 0.0
             tranches_in = 3
 
         values.append(cash + shares * p)
-
     return pd.Series(values, index=px.index)
 
 
 def run_faber(px: pd.Series) -> pd.Series:
-    """Plain Faber benchmark: fully in above 200d MA, fully out below (monthly check)."""
     ma200 = px.rolling(200).mean()
     monthly = px.resample("ME").last()
     monthly_ma = ma200.resample("ME").last()
@@ -117,39 +131,29 @@ def stats(curve: pd.Series) -> dict:
 
 
 def main():
-    rows = []
+    rows, skipped = [], []
     for t in TICKERS:
-        try:
-            px = yf.download(t, start=START, end=END, auto_adjust=True, progress=False)["Close"]
-            if isinstance(px, pd.DataFrame):
-                px = px.squeeze()
-            px = px.dropna()
-            if len(px) < 300:
-                print(f"{t}: insufficient data, skipped")
-                continue
-        except Exception as e:
-            print(f"{t}: download failed ({e})")
+        px = load_prices(t)
+        if px is None:
+            skipped.append(t)
             continue
-
         bh = INITIAL_CAPITAL * px / px.iloc[0]
-        strat = run_strategy(px)
-        faber = run_faber(px)
-
-        for name, curve in [("BuyHold", bh), ("Faber200d", faber), ("Tranche", strat)]:
+        for name, curve in [("BuyHold", bh), ("Faber200d", run_faber(px)), ("Tranche", run_strategy(px))]:
             s = stats(curve)
-            rows.append({"Ticker": t, "Strategy": name, **s})
+            rows.append({"Ticker": t, "Strategy": name, "From": str(px.index[0].date()), **s})
 
     df = pd.DataFrame(rows)
-    print("\n=== Per-ticker results ===")
+    print("=" * 60)
+    print("COPY EVERYTHING BELOW THIS LINE AND PASTE IT TO CLAUDE")
+    print("=" * 60)
+    print("\n=== RUBRIC BACKTEST RESULTS ===")
     print(df.to_string(index=False))
-
-    print("\nNotes:")
-    print("- Tranche = the rubric's mechanical entry/exit rules (quality gate NOT simulated).")
-    print("- No transaction costs or taxes included; add ~0.1-0.3% per trade mentally.")
-    print("- Expect Tranche to LOSE to BuyHold on relentless uptrends (AAPL, MSFT, NVDA)")
-    print("  and WIN on max drawdown and on names with deep bear phases (META, PYPL, BABA).")
-    print("- The honest success criterion is drawdown reduction per unit of return given up,")
-    print("  not beating buy-and-hold on every ticker.")
+    if skipped:
+        print(f"\nSkipped (no data): {', '.join(skipped)}")
+    print("\nParams: tranche thirds; T1=price>MA50 rising; T2=10 closes>MA200;")
+    print("T3=MA50>MA200; abort=5% below MA50 (T1 only); exit=10 closes<MA200.")
+    print("No costs/taxes included.")
+    print("=" * 60)
 
 
 if __name__ == "__main__":
