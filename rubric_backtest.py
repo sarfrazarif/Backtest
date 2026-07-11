@@ -6,15 +6,17 @@ v3 changes:
 - Prints a clean plain-text results block designed to be copied and
   pasted back to Claude for analysis.
 
-Requirements:  pip install yfinance pandas numpy
+Requirements:  pip install yfinance pandas numpy requests
 Run:           python rubric_backtest.py
 """
 
 import io
+import time
 import urllib.request
 
 import numpy as np
 import pandas as pd
+import requests
 
 TICKERS = [
     "HIMS", "ZETA", "OSCR", "UNH", "SLV",          # Long Investor picks (SLV = silver proxy)
@@ -33,7 +35,7 @@ EXIT_BELOW_MA200_DAYS = 10
 
 
 def load_prices(ticker: str) -> pd.Series | None:
-    """Try Yahoo Finance, then Stooq. Return adjusted close series or None."""
+    """Try Yahoo Finance (yfinance, then a direct chart-API call), then Stooq."""
     # --- attempt 1: yfinance ---
     try:
         import yfinance as yf
@@ -45,7 +47,27 @@ def load_prices(ticker: str) -> pd.Series | None:
             return px
     except Exception:
         pass
-    # --- attempt 2: stooq CSV ---
+    # --- attempt 2: Yahoo chart API directly (bypasses yfinance's HTTP client,
+    #     which some networks block even though plain HTTPS to Yahoo works) ---
+    try:
+        start_ts = int(pd.Timestamp(START).timestamp())
+        end_ts = int(time.time())
+        r = requests.get(
+            f"https://query1.finance.yahoo.com/v8/finance/chart/{ticker}",
+            params={"period1": start_ts, "period2": end_ts, "interval": "1d"},
+            headers={"User-Agent": "Mozilla/5.0"},
+            timeout=30,
+        )
+        r.raise_for_status()
+        result = r.json()["chart"]["result"][0]
+        ts = pd.to_datetime(result["timestamp"], unit="s").normalize()
+        adjclose = result["indicators"]["adjclose"][0]["adjclose"]
+        px = pd.Series(adjclose, index=ts).dropna()
+        if len(px) >= 300:
+            return px
+    except Exception:
+        pass
+    # --- attempt 3: stooq CSV ---
     try:
         url = f"https://stooq.com/q/d/l/?s={ticker.lower()}.us&i=d"
         raw = urllib.request.urlopen(url, timeout=30).read().decode()
