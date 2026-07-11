@@ -15,12 +15,14 @@ import pandas as pd
 import yfinance as yf
 
 # ---------------------------------------------------------------
-# EDIT THIS LIST: Mag 7 + typical value-newsletter names.
-# Replace/add The Long Investor's actual picks here.
+# Long Investor picks + Mag 7 + value-trap controls.
+# Notes: SLV = silver ETF proxy. WYFI / NBIS / ADUR are very young
+# stocks (2024-25 listings) and may be skipped for lack of history.
 # ---------------------------------------------------------------
 TICKERS = [
-    "AAPL", "MSFT", "GOOGL", "AMZN", "NVDA", "META", "TSLA",   # Mag 7
-    "INTC", "PYPL", "BABA", "VZ", "MO",                        # value-letter style names
+    "HIMS", "ZETA", "OSCR", "UNH", "ADUR", "SLV", "WYFI", "NBIS",   # Long Investor picks
+    "TSLA", "MSFT", "AAPL", "GOOGL", "AMZN", "NVDA", "META",        # Mag 7
+    "INTC", "PYPL",                                                 # value-trap controls
 ]
 
 START = "2015-01-01"
@@ -146,8 +148,9 @@ def main():
     print("\nNotes:")
     print("- Tranche = the rubric's mechanical entry/exit rules (quality gate NOT simulated).")
     print("- No transaction costs or taxes included; add ~0.1-0.3% per trade mentally.")
+    print("- Young listings (WYFI, NBIS, ADUR) have too little history for reliable results.")
     print("- Expect Tranche to LOSE to BuyHold on relentless uptrends (AAPL, MSFT, NVDA)")
-    print("  and WIN on max drawdown and on names with deep bear phases (META, PYPL, BABA).")
+    print("  and WIN on max drawdown and on names with deep bear phases (META, PYPL, INTC).")
     print("- The honest success criterion is drawdown reduction per unit of return given up,")
     print("  not beating buy-and-hold on every ticker.")
 
